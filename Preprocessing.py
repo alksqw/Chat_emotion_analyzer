@@ -1,46 +1,55 @@
+"""Normalize a Telegram-style JSON export into a private, local file."""
+import argparse
 import json
-import os
+from pathlib import Path
 
-def clean_chat_data(file_path):
-    with open(file_path, 'r', encoding='utf-8') as f:
-        data = json.load(f)
-    cleaned_messages = []
-    skipped_messages = 0
 
-    for message in data['messages']:
-        if message['type'] != 'message':
-            skipped_messages += 1
+def clean_messages(data, anonymize=True):
+    """Retain textual messages; replace author names with stable local aliases by default."""
+    messages = data.get("messages")
+    if not isinstance(messages, list):
+        raise ValueError("Expected an object with a messages list.")
+    cleaned = []
+    aliases = {}
+    for message in messages:
+        if not isinstance(message, dict) or message.get("type") != "message":
             continue
-
-        text_content = ""
-        if isinstance(message['text'], str):
-            text_content = message['text']
-        elif isinstance(message['text'], list):
-            for entity in message['text']:
-                if isinstance(entity, dict) and 'text' in entity:
-                    text_content += str(entity['text'])
-                elif isinstance(entity, str):
-                    text_content += entity
-
-        if not text_content.strip():
-            skipped_messages += 1
+        chunks = message.get("text", "")
+        if isinstance(chunks, str):
+            text = chunks.strip()
+        elif isinstance(chunks, list):
+            text = "".join(str(part.get("text", "")) if isinstance(part, dict)
+                           else part if isinstance(part, str) else "" for part in chunks).strip()
+        else:
             continue
+        if not text:
+            continue
+        author = str(message.get("from") or "Unknown")
+        if anonymize:
+            author = aliases.setdefault(author, f"participant-{len(aliases) + 1}")
+        cleaned.append({"author": author, "text": text})
+    return cleaned
 
-        cleaned_messages.append({
-            'author': message['from'],
-            'text': text_content.strip()
-        })
 
-    return cleaned_messages
+def clean_chat_data(file_path, anonymize=True):
+    with open(file_path, encoding="utf-8") as file:
+        return clean_messages(json.load(file), anonymize)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--input", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--keep-authors", action="store_true", help="Opt in to retaining original names")
+    args = parser.parse_args(argv)
+    if args.input.resolve() == args.output.resolve():
+        parser.error("Use a separate output path to preserve the input.")
+    cleaned = clean_chat_data(args.input, anonymize=not args.keep_authors)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps({"messages": cleaned}, ensure_ascii=False, indent=2) + "\n",
+                           encoding="utf-8")
+    print(f"Retained {len(cleaned)} text messages. Cleaned output still contains raw private text.")
+
 
 if __name__ == "__main__":
-    input_file_path = "your_file.json"
-    base_name = os.path.splitext(input_file_path)[0]
-    output_file_path = f"{base_name}_cleaned.json"
-    cleaned_messages = clean_chat_data(input_file_path)
-    output_data = {
-        "messages": cleaned_messages
-    }
-
-    with open(output_file_path, 'w', encoding='utf-8') as f:
-        json.dump(output_data, f, ensure_ascii=False, indent=2)
+    main()

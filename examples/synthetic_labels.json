@@ -1,0 +1,19 @@
+{
+  "analysis_info": {
+    "source": "hand-written synthetic labels, not model predictions"
+  },
+  "messages": [
+    {
+      "author": "participant-1",
+      "emotion": "радость"
+    },
+    {
+      "author": "participant-2",
+      "emotion": "нейтральное"
+    },
+    {
+      "author": "participant-2",
+      "emotion": "удивление"
+    }
+  ]
+}

@@ -1,81 +1,90 @@
+"""Classify Russian-language text with a local multilabel model."""
+import argparse
+from collections import Counter
 import json
-from transformers import pipeline, AutoTokenizer, AutoModelForSequenceClassification
-import torch
-def load_emotion_model():
-    model_name = "cointegrated/rubert-tiny2-cedr-emotion-detection"
-    emotion_classifier = pipeline(
-        "text-classification",
-        model=model_name,
-        tokenizer=model_name,
-        return_all_scores=True
-    )
-    return emotion_classifier
+from pathlib import Path
+
+MODEL_NAME = "cointegrated/rubert-tiny2-cedr-emotion-detection"
 emotion_mapping = {
-    'neutral': 'нейтральное',
-    'sadness': 'грусть',
-    'fear': 'страх',
-    'anger': 'злость',
-    'joy': 'радость'
+    "neutral": "нейтральное",
+    "no emotion": "нейтральное",
+    "sadness": "грусть",
+    "fear": "страх",
+    "anger": "злость",
+    "joy": "радость",
+    "surprise": "удивление",
 }
 
+
+def load_emotion_model(revision=None):
+    from transformers import pipeline
+    kwargs = {"revision": revision} if revision else {}
+    return pipeline(
+        "text-classification", model=MODEL_NAME, tokenizer=MODEL_NAME,
+        top_k=None, function_to_apply="sigmoid", device=-1, **kwargs
+    )
+
+
 def analyze_emotion(text, classifier):
-    if len(text.strip()) == 0:
-        return 'нейтральное'
-    try:
-        results = classifier(text)[0]
-        max_emotion = max(results, key=lambda x: x['score'])
-        emotion_en = max_emotion['label']
-        return emotion_mapping.get(emotion_en, 'нейтральное')
-    except Exception as e:
-        print(f"Ошибка при анализе текста: {e}")
-        return 'нейтральное'
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("Only nonempty message text can be classified.")
+    results = classifier(text, truncation=True)
+    if results and isinstance(results[0], list):
+        results = results[0]
+    if not results:
+        raise ValueError("No model predictions were returned.")
+    # CEDR is multilabel; argmax is a lossy display choice, not a diagnosis.
+    top = max(results, key=lambda x: x["score"])
+    label = top["label"].lower().replace("_", " ")
+    if label not in emotion_mapping:
+        raise ValueError("Unexpected model label; check the model revision and mapping.")
+    return emotion_mapping[label]
 
-def analyze_chat_emotions(input_file, output_file):
-    emotion_classifier = load_emotion_model()
-    with open(input_file, 'r', encoding='utf-8') as f:
-        data = json.load(f)
-    analyzed_messages = []
 
-    for i, message in enumerate(data['messages']):
-        if i % 100 == 0:
-            print(f"Обработано {i}/{len(data['messages'])} сообщений...")
+def classify_messages(data, classifier):
+    messages = data.get("messages")
+    if not isinstance(messages, list):
+        raise ValueError("Expected cleaned messages list.")
+    result = []
+    for message in messages:
+        # Never silently translate model exceptions into a neutral prediction.
+        try:
+            label = analyze_emotion(message["text"], classifier)
+        except Exception:
+            raise RuntimeError(f"Classification failed for message {len(result) + 1}.") from None
+        # The downstream charts need only a participant alias and a label, not raw text.
+        result.append({"author": message["author"], "emotion": label})
+    return result
 
-        emotion = analyze_emotion(message['text'], emotion_classifier)
 
-        analyzed_messages.append({
-            'author': message['author'],
-            'emotion': emotion,
-            'text': message['text'][:100] + "..." if len(message['text']) > 100 else message['text']
-        })
-    output_data = {
+def analyze_chat_emotions(input_file, output_file, revision=None):
+    data = json.loads(Path(input_file).read_text(encoding="utf-8"))
+    analyzed = classify_messages(data, load_emotion_model(revision))
+    result = {
         "analysis_info": {
-            "model": "cointegrated/rubert-tiny2-cedr-emotion-detection",
-            "total_messages": len(analyzed_messages),
-            "emotion_mapping": emotion_mapping
+            "model": MODEL_NAME,
+            "model_revision_requested": revision,
+            "total_messages": len(analyzed),
+            "label_rule": "argmax of multilabel sigmoid scores",
         },
-        "messages": analyzed_messages
+        "messages": analyzed,
     }
+    output_path = Path(output_file)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"Classified {len(analyzed)} messages; label counts: {dict(Counter(x['emotion'] for x in analyzed))}")
 
-    with open(output_file, 'w', encoding='utf-8') as f:
-        json.dump(output_data, f, ensure_ascii=False, indent=2)
-    emotion_stats = {}
-    for msg in analyzed_messages:
-        emotion = msg['emotion']
-        emotion_stats[emotion] = emotion_stats.get(emotion, 0) + 1
 
-    print("\nСтатистика эмоций:")
-    for emotion, count in emotion_stats.items():
-        percentage = (count / len(analyzed_messages)) * 100
-        print(f"  {emotion}: {count} сообщений ({percentage:.1f}%)")
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--input", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--revision", help="Optional pinned Hugging Face model revision or commit SHA")
+    args = parser.parse_args(argv)
+    if args.input.resolve() == args.output.resolve():
+        parser.error("Use a separate output path to preserve the input.")
+    analyze_chat_emotions(args.input, args.output, args.revision)
+
+
 if __name__ == "__main__":
-    import os
-    import glob
-    cleaned_files = glob.glob("*_cleaned.json")
-
-    if cleaned_files:
-        input_file = cleaned_files[0]
-        output_file = input_file.replace("_cleaned.json", "_emotions.json")
-    else:
-        input_file = "your_file_cleaned.json"
-        output_file = "chat_emotions.json"
-    analyze_chat_emotions(input_file, output_file)
+    main()

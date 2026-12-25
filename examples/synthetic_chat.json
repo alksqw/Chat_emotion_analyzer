@@ -1,0 +1,36 @@
+{
+  "messages": [
+    {
+      "type": "service",
+      "from": "Synthetic Alpha",
+      "text": ""
+    },
+    {
+      "type": "message",
+      "from": "Synthetic Alpha",
+      "text": "Привет! Сегодня отличный день."
+    },
+    {
+      "type": "message",
+      "from": "Synthetic Beta",
+      "text": [
+        "Мне ",
+        {
+          "type": "bold",
+          "text": "интересно"
+        },
+        "."
+      ]
+    },
+    {
+      "type": "message",
+      "from": "Synthetic Alpha",
+      "text": " "
+    },
+    {
+      "type": "message",
+      "from": "Synthetic Beta",
+      "text": "Удивительно!"
+    }
+  ]
+}
